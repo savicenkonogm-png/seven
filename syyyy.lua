@@ -14,13 +14,9 @@ local state = {
 	guiVisible = true,
 	minimized = false,
 	savedCFrame = nil,
-	eggCarrier = false,
-	tpCooldown = false
+	tpCooldown = false,
+	lastHealth = nil
 }
-
-local function getCharacter()
-	return player.Character or player.CharacterAdded:Wait()
-end
 
 local function getRoot(char)
 	return char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Torso") or char:FindFirstChild("UpperTorso"))
@@ -86,6 +82,14 @@ local function teleportToBaseWithEgg()
 	state.tpCooldown = false
 end
 
+local function clearKnockbackForces(char)
+	for _, obj in ipairs(char:GetDescendants()) do
+		if obj:IsA("BodyVelocity") or obj:IsA("BodyAngularVelocity") or obj:IsA("BodyPosition") or obj:IsA("BodyGyro") or obj:IsA("LinearVelocity") or obj:IsA("AngularVelocity") or obj:IsA("VectorForce") then
+			obj:Destroy()
+		end
+	end
+end
+
 local function applyAntiRagdoll(char)
 	if not char then return end
 	local hum = getHumanoid(char)
@@ -106,31 +110,71 @@ local function applyAntiRagdoll(char)
 			if state.antiRagdoll then
 				obj.Enabled = false
 			end
-		elseif obj:IsA("BodyVelocity") or obj:IsA("BodyAngularVelocity") or obj:IsA("LinearVelocity") or obj:IsA("AngularVelocity") then
-			if state.antiRagdoll then
-				obj:Destroy()
-			end
 		elseif obj:IsA("Motor6D") then
 			obj.Enabled = true
 		end
+	end
+	if state.antiRagdoll then
+		clearKnockbackForces(char)
 	end
 end
 
 local function applyAntiHit(char)
 	if not char or not state.antiHit then return end
-	local root = getRoot(char)
 	local hum = getHumanoid(char)
+	local root = getRoot(char)
+
+	clearKnockbackForces(char)
+
+	if hum then
+		if hum.MaxHealth <= 0 then
+			hum.MaxHealth = 100
+		end
+		if state.lastHealth == nil or hum.Health < state.lastHealth or hum.Health < hum.MaxHealth then
+			hum.Health = hum.MaxHealth
+		end
+		state.lastHealth = hum.Health
+		hum:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
+	end
+
 	if root then
-		for _, part in ipairs(char:GetDescendants()) do
-			if part:IsA("BasePart") then
-				part.AssemblyLinearVelocity = Vector3.zero
-				part.AssemblyAngularVelocity = Vector3.zero
-			end
+		local vel = root.AssemblyLinearVelocity
+		if vel.Magnitude > 65 then
+			root.AssemblyLinearVelocity = vel.Unit * 16
+		end
+		root.AssemblyAngularVelocity = Vector3.zero
+	end
+
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") then
+			part.AssemblyAngularVelocity = Vector3.zero
 		end
 	end
-	if hum and hum.Health < hum.MaxHealth then
-		hum.Health = hum.MaxHealth
+end
+
+local function bindHitProtection(char)
+	if not char then return end
+	local hum = getHumanoid(char)
+	if hum then
+		state.lastHealth = hum.Health
+		hum.HealthChanged:Connect(function(newHealth)
+			if state.antiHit and newHealth < hum.MaxHealth then
+				hum.Health = hum.MaxHealth
+				state.lastHealth = hum.MaxHealth
+			end
+		end)
 	end
+	char.DescendantAdded:Connect(function(desc)
+		if state.antiHit then
+			if desc:IsA("BodyVelocity") or desc:IsA("BodyAngularVelocity") or desc:IsA("LinearVelocity") or desc:IsA("AngularVelocity") or desc:IsA("VectorForce") then
+				task.defer(function()
+					if desc and desc.Parent then
+						desc:Destroy()
+					end
+				end)
+			end
+		end
+	end)
 end
 
 local existingGui = playerGui:FindFirstChild("EggCheatGui")
@@ -333,7 +377,8 @@ local function makeActionButton(labelText, order, onClick)
 end
 
 makeToggle("ANTI HIT", 1, "antiHit", function(enabled)
-	if enabled then
+	if enabled and player.Character then
+		bindHitProtection(player.Character)
 		applyAntiHit(player.Character)
 	end
 end)
@@ -345,7 +390,7 @@ makeToggle("EGG TP 0.1s -> BASE", 2, "autoTpEgg", function(enabled)
 end)
 
 makeToggle("ANTI RAGDOLL", 3, "antiRagdoll", function(enabled)
-	if enabled then
+	if enabled and player.Character then
 		applyAntiRagdoll(player.Character)
 	end
 end)
@@ -386,6 +431,7 @@ local function hookCharacter(char)
 	if not state.savedCFrame then
 		setBasePosition()
 	end
+	bindHitProtection(char)
 	applyAntiRagdoll(char)
 	char.ChildAdded:Connect(function()
 		if state.autoTpEgg and hasEggInCharacter(char) then
